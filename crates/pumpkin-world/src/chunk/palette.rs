@@ -1417,6 +1417,8 @@ impl<const DIM: usize> PalettedContainer<u8, DIM> {
             }
             Self::Heterogeneous(data) => {
                 out.put_u8(1);
+                // A section of 4096 can hold all 256 ids, which wraps to 0 here. The reader
+                // turns it back.
                 out.put_u8(data.palette.len() as u8);
                 for &id in &data.palette {
                     out.put_u16(idx_of(id));
@@ -1472,7 +1474,10 @@ impl<const DIM: usize> PalettedContainer<u8, DIM> {
                         "Unexpected EOF reading indexed biome palette length".into(),
                     ));
                 }
-                let palette_len = buf.get_u8() as usize;
+                let palette_len = match buf.get_u8() {
+                    0 if Self::VOLUME > usize::from(u8::MAX) => usize::from(u8::MAX) + 1,
+                    len => usize::from(len),
+                };
                 if !(1..=Self::VOLUME).contains(&palette_len)
                     || buf.remaining() < palette_len * 2 + Self::VOLUME
                 {
@@ -1868,5 +1873,20 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn pump_block_biomes_round_trip_a_256_entry_palette() {
+        let palette = SectionBiomePalette::from_fn(|x, y, _| (y * 16 + x) as u8);
+        let index_map = (0..=u8::MAX).map(|id| (id, u16::from(id))).collect();
+        let table: Vec<u8> = (0..=u8::MAX).collect();
+
+        let mut out = Vec::new();
+        palette.write_pump_binary_v4(&mut out, &index_map);
+        let read = SectionBiomePalette::read_pump_binary_v4(&mut out.as_slice(), &table)
+            .expect("a full palette reads back");
+
+        assert_eq!(read.get(3, 9, 0), 147);
+        assert_eq!(read.get(15, 15, 7), 255);
     }
 }

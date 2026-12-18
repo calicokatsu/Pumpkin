@@ -803,7 +803,17 @@ impl ChunkData {
                             }
                             biome_palettes[index] = noise_biomes.unwrap_or(biomes);
                         }
-                        None => biome_palettes[index] = noise_biomes.unwrap_or_default(),
+                        None => {
+                            let biomes = noise_biomes.unwrap_or_default();
+                            match biomes {
+                                BiomePalette::Homogeneous(id) => {
+                                    block_biome_palettes[index] =
+                                        SectionBiomePalette::Homogeneous(id);
+                                }
+                                BiomePalette::Heterogeneous(_) => has_noise_only_section = true,
+                            }
+                            biome_palettes[index] = biomes;
+                        }
                     }
                 }
             }
@@ -2508,12 +2518,13 @@ mod tests {
         const PLAINS: i64 = 0;
         const DESERT: i64 = 1;
         const FOREST: i64 = 2;
-        // Two bits per entry, 32 entries per long. Desert from x = 4 on, one forest block.
+        // Two bits per entry, 32 entries per long. Desert from x = 4 on, and two forest blocks:
+        // (x 5, y 0, z 0) and (x 0, y 2, z 1), which is entry (2 << 4 | 1) << 4.
         let mut data = vec![0i64; 128];
         for index in 0..4096 {
             let x = index & 15;
             let biome = match (x, index >> 4) {
-                (5, 0) => FOREST,
+                (5, 0) | (0, 33) => FOREST,
                 (4.., _) => DESERT,
                 _ => PLAINS,
             };
@@ -2530,6 +2541,15 @@ mod tests {
         assert_eq!(
             section.get_block_biome(5, section.min_y, 0),
             Some(Biome::FOREST.id)
+        );
+        // Swapping y and z would find it at the other spot instead.
+        assert_eq!(
+            section.get_block_biome(0, section.min_y + 2, 1),
+            Some(Biome::FOREST.id)
+        );
+        assert_eq!(
+            section.get_block_biome(0, section.min_y + 1, 2),
+            Some(Biome::PLAINS.id)
         );
         // Each 4x4x4 cell takes its first block, so the forest block at x = 5 isn't sampled.
         assert_eq!(section.get_noise_biome(0, 0, 0, 0), Some(Biome::PLAINS.id));
@@ -2564,6 +2584,25 @@ mod tests {
         assert_eq!(saved_biome_data(&anvil, -4), data);
         let pump = chunk.to_pump_bytes().expect("chunk serializes");
         assert_eq!(pump[4], PUMP_CHUNK_VERSION);
+    }
+
+    /// One mixed section without per-block biomes is enough to leave the chunk on noise biomes.
+    #[test]
+    fn a_section_with_only_noise_biomes_keeps_the_chunk_on_noise_biomes() {
+        let palette = ["minecraft:plains", "minecraft:desert"];
+        let per_block = biome_section(-4, &palette, vec![1i64; 64]);
+        let noise_biomes = biome_section(-3, &palette, vec![0b10])
+            .get_compound("biomes")
+            .expect("helper writes biomes")
+            .clone();
+        let mut noise_only = test_section(-3, "minecraft:stone", false);
+        noise_only.put_compound("noise_biomes", noise_biomes);
+        let nbt = test_chunk(vec![per_block, noise_only]);
+
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let section = &chunk.section;
+        assert_eq!(section.get_block_biome(0, section.min_y, 0), None);
+        assert_eq!(section.get_noise_biome(1, 1, 0, 0), Some(Biome::DESERT.id));
     }
 
     #[test]
@@ -2939,7 +2978,7 @@ mod tests {
         assert_eq!(sky_levels(&reloaded), before);
 
         let mut future_bytes = v4_bytes.to_vec();
-        future_bytes[4] = PUMP_CHUNK_VERSION + 1;
+        future_bytes[4] = PUMP_CHUNK_VERSION_BLOCK_BIOMES + 1;
         assert!(ChunkData::internal_from_pump_bytes(&future_bytes, Vector2::new(0, 0)).is_err());
     }
 

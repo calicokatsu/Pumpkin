@@ -776,19 +776,20 @@ impl ChunkSections {
 
         let section_index = relative_y / BiomePalette::SIZE;
         let relative_y = relative_y % BiomePalette::SIZE;
-        if let Some(section) = self
+        // Both locks are held together so two writers can't leave the lists disagreeing.
+        let mut biome_sections = self
             .biome_sections
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_mut(section_index)
-        {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut block_biome_sections = self
+            .block_biome_sections
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(section) = biome_sections.get_mut(section_index) {
             section.set(relative_x, relative_y, relative_z, biome_id);
         }
 
-        if let Some(section) = self
-            .block_biome_sections
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        if let Some(section) = block_biome_sections
             .as_mut()
             .and_then(|sections| sections.get_mut(section_index))
         {

@@ -599,14 +599,20 @@ impl ProtoChunk {
             .collect();
 
         proto_chunk.copy_sections_from(&chunk_data.section);
-        if chunk_data.status == ChunkStatus::Full {
-            proto_chunk.block_biome_sections.clone_from(
-                &chunk_data
-                    .section
-                    .block_biome_sections
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
+        if chunk_data.status == ChunkStatus::Full
+            && chunk_data.section.min_y == i32::from(proto_chunk.bottom_y())
+        {
+            // An official chunk can end with a light-only section above the world, which has
+            // no biomes worth keeping.
+            let sections = usize::from(proto_chunk.height()) / BlockPalette::SIZE;
+            proto_chunk.block_biome_sections = chunk_data
+                .section
+                .block_biome_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .and_then(|stored| stored.get(..sections))
+                .map(Box::from);
         }
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
